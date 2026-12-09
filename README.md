@@ -1,60 +1,35 @@
-# CivicFlow AI
+# CivicFlow AI — Appium Mobile E2E Suite (Node.js)
 
-AI-powered public service application assistant built with:
+Standalone Node.js **Appium + WebdriverIO** end-to-end test suite for the CivicFlow Capacitor Android mobile application (`com.civicflow.ai`), kept in its own separate folder with Excel reporting.
 
-- Frontend: React, TypeScript, Vite, Tailwind CSS, Three.js, Framer Motion
-- Backend: Node.js, Express, TypeScript
-- Database: Neon Postgres through `DATABASE_URL`
-- AI: OpenRouter API through `OPENROUTER_API_KEY`
+## Prerequisites
 
-## Folder Structure
+1. **Build the Android Debug APK** (from `CIVICFLOW-main/frontend`):
+   ```powershell
+   npm run android:build
+   ```
+   *(Ensure `frontend/.env.android` points to a backend URL reachable by your emulator/device, e.g. `http://10.0.2.2:4500/api` for Android Emulator.)*
+2. **Start the Backend API** on port `4500` (`npm --prefix backend run dev`).
+3. **Start an Android Emulator** or connect a physical Android device with USB Debugging enabled (`adb devices` must list it as `device`).
 
-```txt
-civicflow-ai/
-  frontend/   React app, landing page, dashboards, AI tools
-  backend/    Express API, auth, service workflows, AI/OCR routes
+## Install & Run
+
+```powershell
+cd appium-mobile-e2e
+npm install
 ```
 
-## Run Locally
-
-Backend:
-
-```bash
-cd backend
-copy .env.example .env
-npm run dev
+In Terminal 1, start Appium with WebView Chromedriver auto-download:
+```powershell
+npm run appium:start
 ```
 
-Frontend:
-
-```bash
-cd frontend
-npm run dev
+In Terminal 2, run the 12-step mobile E2E suite:
+```powershell
+npm run test:mobile
 ```
 
-The app runs at `http://localhost:5173` and the API runs at `http://localhost:4500`.
+## Outputs
 
-## Demo Admin
-
-```txt
-Email: admin@civicflow.ai
-Password: Admin@123
-```
-
-## Implemented Workflows
-
-- Authentication with JWT
-- Citizen dashboard
-- Eligibility checker
-- Service directory
-- AI recommendations and chatbot route
-- Document checklist generator
-- Application submission and tracking
-- Complaint assistant
-- Notifications
-- OCR upload verification route
-- Delay prediction route
-- Multilingual and voice-ready UI sections
-- Admin panel with queue metrics
-
-The backend uses Neon Postgres when `DATABASE_URL` is configured. Without it, development still works with an in-memory fallback.
+- `reports/CivicFlow_Appium_Mobile_Latest.xlsx` & timestamped `.xlsx` reports
+- `screenshots/` PNG captures for native launch, WebView layout, registration, services, assistant, tracking, and device rotation/resume
