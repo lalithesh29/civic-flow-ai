@@ -1,0 +1,14 @@
+{
+  "name": "civicflow-load-testing",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Baseline load testing suite (100 concurrent virtual users for 60 seconds) with Excel analysis reporting for CivicFlow AI",
+  "scripts": {
+    "test:load": "node src/run-load-test.mjs",
+    "test:load:quick": "node src/run-load-test.mjs --vus=25 --duration=15"
+  },
+  "dependencies": {
+    "exceljs": "^4.4.0"
+  }
+}
