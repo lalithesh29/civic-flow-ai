@@ -28,7 +28,7 @@ import {
   Wand2,
   X
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Component, useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useNavigate } from "react-router-dom";
 import type { Group, Mesh } from "three";
@@ -36,6 +36,11 @@ import type { AxiosError } from "axios";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:4500/api";
 const api = axios.create({ baseURL: API_URL });
+api.interceptors.request.use((config) => {
+  const token = localStorage.getItem("civicflow_token");
+  if (token) config.headers.Authorization = `Bearer ${token}`;
+  return config;
+});
 
 type User = { id: string; name: string; email: string; role: "citizen" | "admin" };
 type Service = { id: string; title: string; department: string; category: string; duration: string; fee: string; popularity: number; description: string; documents: string[] };
@@ -53,6 +58,7 @@ type DashboardData = { metrics: Record<string, number>; nextActions: DashboardAc
 type ApplicationPlan = { service: Service; draft: string; steps: string[]; blockers: string[]; readinessScore: number };
 type SpeechRecognitionLike = { lang: string; start: () => void; onresult: ((event: { results: { 0: { 0: { transcript: string } } } }) => void) | null };
 type SpeechWindow = Window & { SpeechRecognition?: new () => SpeechRecognitionLike; webkitSpeechRecognition?: new () => SpeechRecognitionLike };
+type AdminOverview = { metrics: { applications: number; complaints: number; avgResolutionDays: number; automationRate: number }; queues: { department: string; pending: number; slaRisk: number }[] };
 
 const features = [
   ["Eligibility Checker", "Profile-based government service fit scoring.", CheckCircle2],
@@ -67,7 +73,7 @@ const impactStats = [
   ["1.2M+", "citizens routed", "Across certificate, pension, utility, and grievance journeys"],
   ["42%", "fewer rejections", "AI checklist catches missing proofs before submission"],
   ["3.8x", "faster filing", "Guided forms, OCR pre-checks, and auto-generated drafts"],
-  ["20+", "service workflows", "Certificates, identity, education, employment, pension, housing, health, and complaints"]
+  ["18", "service workflows", "Certificates, identity, education, employment, pension, housing, health, and complaints"]
 ];
 
 const testimonials = [
@@ -104,8 +110,12 @@ const serviceHighlights = [
 
 function useAuth() {
   const [user, setUser] = useState<User | null>(() => {
-    const raw = localStorage.getItem("civicflow_user");
-    return raw ? JSON.parse(raw) : null;
+    try {
+      const raw = localStorage.getItem("civicflow_user");
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
   });
   const token = localStorage.getItem("civicflow_token");
   useEffect(() => {
@@ -123,6 +133,7 @@ function useAuth() {
     logout() {
       localStorage.removeItem("civicflow_token");
       localStorage.removeItem("civicflow_user");
+      api.defaults.headers.common.Authorization = "";
       setUser(null);
     }
   };
@@ -280,16 +291,31 @@ function CivicFlowScene() {
   );
 }
 
+class SceneErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean }> {
+  state = { hasError: false };
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+  render() {
+    if (this.state.hasError) {
+      return <div className="grid h-full place-items-center rounded-2xl border border-white/10 bg-slate-950/60 p-6 text-center text-sm text-slate-300">Interactive 3D preview unavailable on this device.</div>;
+    }
+    return this.props.children;
+  }
+}
+
 function Scene() {
   return (
-    <Canvas camera={{ position: [0, 0, 5], fov: 45 }}>
-      <ambientLight intensity={1.2} />
-      <pointLight position={[4, 3, 5]} intensity={70} color="#5eead4" />
-      <pointLight position={[-4, -2, 4]} intensity={45} color="#fb7185" />
-      <Stars radius={42} depth={32} count={900} factor={3} fade speed={1} />
-      <CivicFlowScene />
-      <OrbitControls enableZoom={false} enablePan={false} autoRotate autoRotateSpeed={0.75} />
-    </Canvas>
+    <SceneErrorBoundary>
+      <Canvas camera={{ position: [0, 0, 5], fov: 45 }}>
+        <ambientLight intensity={1.2} />
+        <pointLight position={[4, 3, 5]} intensity={70} color="#5eead4" />
+        <pointLight position={[-4, -2, 4]} intensity={45} color="#fb7185" />
+        <Stars radius={42} depth={32} count={900} factor={3} fade speed={1} />
+        <CivicFlowScene />
+        <OrbitControls enableZoom={false} enablePan={false} autoRotate autoRotateSpeed={0.75} />
+      </Canvas>
+    </SceneErrorBoundary>
   );
 }
 
@@ -302,7 +328,8 @@ function Shell({ children, auth }: { children: ReactNode; auth: ReturnType<typeo
     ["/documents", "Documents", ClipboardCheck],
     ["/dashboard", "Dashboard", LayoutDashboard],
     ["/assistant", "Assistant", Bot],
-    ["/tracking", "Tracking", FileSearch]
+    ["/tracking", "Tracking", FileSearch],
+    ...(auth.user?.role === "admin" ? ([["/admin", "Admin", Lock]] as Array<[string, string, typeof Home]>) : [])
   ];
   return (
     <div className="min-h-screen">
@@ -321,9 +348,9 @@ function Shell({ children, auth }: { children: ReactNode; auth: ReturnType<typeo
           <div className="hidden items-center gap-2 lg:flex">
             {auth.user ? <button onClick={auth.logout} className="rounded-md border border-white/15 px-3 py-2 text-sm text-slate-200"><LogOut size={16} className="mr-2 inline" />Logout</button> : <Link to="/auth" className="rounded-md bg-teal-300 px-4 py-2 text-sm font-bold text-slate-950">Sign in</Link>}
           </div>
-          <button onClick={() => setOpen(!open)} className="rounded-md border border-white/15 p-2 lg:hidden">{open ? <X /> : <Menu />}</button>
+          <button aria-label={open ? "Close menu" : "Open menu"} onClick={() => setOpen(!open)} className="rounded-md border border-white/15 p-2 lg:hidden">{open ? <X /> : <Menu />}</button>
         </div>
-        {open && <div className="grid gap-1 border-t border-white/10 px-4 py-3 lg:hidden">{links.map(([to, label]) => <Link onClick={() => setOpen(false)} key={to as string} to={to as string} className="rounded-md px-3 py-2 text-slate-200">{label as string}</Link>)}</div>}
+        {open && <div className="grid gap-1 border-t border-white/10 px-4 py-3 lg:hidden">{links.map(([to, label]) => <Link onClick={() => setOpen(false)} key={to as string} to={to as string} className="rounded-md px-3 py-2 text-slate-200">{label as string}</Link>)}{auth.user ? <button onClick={() => { auth.logout(); setOpen(false); }} className="mt-1 rounded-md border border-white/15 px-3 py-2 text-left text-sm text-slate-200"><LogOut size={16} className="mr-2 inline" />Logout</button> : <Link onClick={() => setOpen(false)} to="/auth" className="mt-1 rounded-md bg-teal-300 px-3 py-2 text-center text-sm font-bold text-slate-950">Sign in</Link>}</div>}
       </header>
       {children}
     </div>
@@ -458,7 +485,7 @@ function AuthPage({ auth }: { auth: ReturnType<typeof useAuth> }) {
         </div>
         {mode === "register" && <input name="name" required placeholder="Full name" className="mb-3 w-full rounded-md border border-white/10 bg-slate-950/70 px-4 py-3 outline-none focus:border-teal-300" />}
         <input name="email" required type="email" placeholder="Email" className="mb-3 w-full rounded-md border border-white/10 bg-slate-950/70 px-4 py-3 outline-none focus:border-teal-300" />
-        <input name="password" required type="password" placeholder="Password" className="mb-3 w-full rounded-md border border-white/10 bg-slate-950/70 px-4 py-3 outline-none focus:border-teal-300" />
+        <input name="password" required minLength={6} type="password" placeholder="Password" className="mb-3 w-full rounded-md border border-white/10 bg-slate-950/70 px-4 py-3 outline-none focus:border-teal-300" />
         {error && <p className="mb-3 rounded-md bg-rose-500/15 p-3 text-sm text-rose-200">{error}</p>}
         <button className="neon-button flash w-full rounded-md px-5 py-3 font-black">Continue</button>
       </form>
@@ -479,13 +506,16 @@ function Dashboard({ auth }: { auth: ReturnType<typeof useAuth> }) {
   async function uploadAction(action: DashboardAction, file: File | undefined) {
     if (!file || !action.applicationId || !action.documentId) return;
     setUploading(action.documentId);
-    const form = new FormData();
-    form.append("document", file);
-    form.append("documentType", action.documentName);
-    const verification = await api.post("/ocr/verify", form);
-    await api.patch(`/applications/${action.applicationId}/documents/${action.documentId}`, { status: verification.data.verified ? "verified" : "needs_review" });
-    await refreshDashboard();
-    setUploading("");
+    try {
+      const form = new FormData();
+      form.append("document", file);
+      form.append("documentType", action.documentName);
+      const verification = await api.post("/ocr/verify", form);
+      await api.patch(`/applications/${action.applicationId}/documents/${action.documentId}`, { status: verification.data.verified ? "verified" : "needs_review" });
+      await refreshDashboard();
+    } finally {
+      setUploading("");
+    }
   }
   const metrics = dashboard?.metrics || { openApplications: 0, verifiedDocuments: 0, missingDocuments: 0, highestDelayRisk: 0 };
   return (
@@ -609,19 +639,52 @@ function AssistantPage() {
     recognition.onresult = (event) => setChatText(event.results[0][0].transcript);
     recognition.start();
   }
-  return <AppFrame title="AI Assistant" kicker="Real civic workflow engine"><div className="grid gap-4 xl:grid-cols-[1fr_0.95fr]"><div className="grid gap-4"><div className="panel rounded-lg p-4 sm:p-5"><h3 className="mb-4 text-xl font-bold"><Wand2 className="mr-2 inline text-teal-300" />Application plan builder</h3><form onSubmit={buildPlan} className="grid gap-3 md:grid-cols-[1fr_1fr_auto]"><select name="serviceId" className="rounded-md bg-slate-950/70 px-4 py-3">{services.map(s => <option value={s.id} key={s.id}>{s.title}</option>)}</select><input name="purpose" placeholder="Purpose, e.g. scholarship, pension, address proof" className="rounded-md bg-slate-950/70 px-4 py-3" /><button className="rounded-md bg-teal-300 px-4 font-black text-slate-950">Build</button></form>{plan && <div className="mt-5 grid gap-4 lg:grid-cols-[0.8fr_1fr]"><div className="rounded-lg bg-white/5 p-4"><b>{plan.service.title}</b><p className="mt-2 text-sm text-slate-400">Readiness score</p><strong className="text-4xl text-teal-300">{plan.readinessScore}%</strong><ul className="mt-4 space-y-2 text-sm text-slate-300">{plan.steps.map(step => <li key={step}><CheckCircle2 className="mr-2 inline text-emerald-300" size={15} />{step}</li>)}</ul></div><div className="rounded-lg bg-slate-950/70 p-4"><p className="whitespace-pre-wrap text-sm leading-6 text-slate-200">{plan.draft}</p><div className="mt-4 flex flex-wrap gap-2">{["Hindi", "Marathi", "Tamil"].map(lang => <button key={lang} onClick={() => translatePlan(lang)} className="rounded-md border border-white/15 px-3 py-2 text-sm"><Languages className="mr-2 inline" size={14} />{lang}</button>)}</div>{translated && <p className="mt-4 rounded-md bg-sky-300/10 p-3 text-sm text-sky-100">{translated}</p>}</div></div>}</div><div className="panel rounded-lg p-4 sm:p-5"><div className="h-[360px] overflow-auto rounded-lg bg-slate-950/60 p-4">{messages.map((m, i) => <div key={i} className={`mb-3 max-w-[85%] rounded-lg p-3 ${m.role === "user" ? "ml-auto bg-teal-300 text-slate-950" : "bg-white/8 text-slate-100"}`}>{m.text}</div>)}</div><form onSubmit={chat} className="mt-3 grid grid-cols-[auto_1fr_auto] gap-2"><button type="button" onClick={voice} className="rounded-md border border-white/15 px-3"><Mic /></button><input value={chatText} onChange={e => setChatText(e.target.value)} placeholder="Ask about eligibility, documents, delays..." className="flex-1 rounded-md bg-slate-950/70 px-4 py-3" /><button className="rounded-md bg-teal-300 px-4 font-black text-slate-950"><Send /></button></form></div></div><div className="grid gap-4"><div className="glass rounded-lg p-4 sm:p-5"><h3 className="font-bold"><ScanLine className="mr-2 inline text-teal-300" />OCR document verification</h3><form onSubmit={verify} className="mt-3 grid gap-3"><select name="documentType" className="rounded-md bg-slate-950/70 px-4 py-3"><option>Aadhaar card</option><option>Income proof</option><option>Address proof</option><option>Bank passbook</option></select><input name="document" type="file" className="w-full rounded-md bg-slate-950/70 p-3" /><button className="rounded-md bg-amber-300 px-4 py-2 font-bold text-slate-950">Run verification</button></form>{ocr && <div className="mt-4"><p className="text-sm text-slate-300">Confidence {ocr.confidence}%. {ocr.verified ? "Ready for submission." : ocr.issues[0]}</p><div className="mt-3 grid gap-2">{ocr.checks.map(check => <span key={check.label} className={`rounded-md px-3 py-2 text-sm ${check.ok ? "bg-emerald-300/15 text-emerald-100" : "bg-rose-300/15 text-rose-100"}`}>{check.ok ? "Pass" : "Fix"}: {check.label}</span>)}</div></div>}</div><div className="glass rounded-lg p-4 sm:p-5"><h3 className="font-bold"><Gauge className="mr-2 inline text-rose-300" />Delay prediction</h3><button onClick={predict} className="mt-3 rounded-md bg-rose-300 px-4 py-2 font-bold text-slate-950">Run risk model</button>{delay && <div className="mt-3 text-sm text-slate-300"><b>{delay.label}: {delay.risk}%</b><ul className="mt-2 space-y-1">{delay.drivers.map(d => <li key={d}><Clock3 className="mr-2 inline" size={14} />{d}</li>)}</ul></div>}</div><form onSubmit={draftComplaint} className="glass rounded-lg p-4 sm:p-5"><h3 className="font-bold"><FileSearch className="mr-2 inline text-sky-300" />Complaint draft</h3><input name="subject" placeholder="Issue subject" className="mt-3 w-full rounded-md bg-slate-950/70 px-4 py-3" /><input name="department" placeholder="Department" className="mt-3 w-full rounded-md bg-slate-950/70 px-4 py-3" /><button className="mt-3 rounded-md bg-sky-300 px-4 py-2 font-bold text-slate-950">Draft complaint</button>{complaintDraft && <p className="mt-3 whitespace-pre-wrap rounded-md bg-white/5 p-3 text-sm text-slate-200">{complaintDraft}</p>}</form><div className="glass rounded-lg p-4 sm:p-5"><Globe2 className="mr-2 inline text-sky-300" />Multilingual and voice input are wired into the assistant workspace.</div></div></div></AppFrame>;
+  return <AppFrame title="AI Assistant" kicker="Real civic workflow engine"><div className="grid gap-4 xl:grid-cols-[1fr_0.95fr]"><div className="grid gap-4"><div className="panel rounded-lg p-4 sm:p-5"><h3 className="mb-4 text-xl font-bold"><Wand2 className="mr-2 inline text-teal-300" />Application plan builder</h3><form onSubmit={buildPlan} className="grid gap-3 md:grid-cols-[1fr_1fr_auto]"><select name="serviceId" className="rounded-md bg-slate-950/70 px-4 py-3">{services.map(s => <option value={s.id} key={s.id}>{s.title}</option>)}</select><input name="purpose" placeholder="Purpose, e.g. scholarship, pension, address proof" className="rounded-md bg-slate-950/70 px-4 py-3" /><button className="rounded-md bg-teal-300 px-4 font-black text-slate-950">Build</button></form>{plan && <div className="mt-5 grid gap-4 lg:grid-cols-[0.8fr_1fr]"><div className="rounded-lg bg-white/5 p-4"><b>{plan.service.title}</b><p className="mt-2 text-sm text-slate-400">Readiness score</p><strong className="text-4xl text-teal-300">{plan.readinessScore}%</strong><ul className="mt-4 space-y-2 text-sm text-slate-300">{plan.steps.map(step => <li key={step}><CheckCircle2 className="mr-2 inline text-emerald-300" size={15} />{step}</li>)}</ul></div><div className="rounded-lg bg-slate-950/70 p-4"><p className="whitespace-pre-wrap text-sm leading-6 text-slate-200">{plan.draft}</p><div className="mt-4 flex flex-wrap gap-2">{["Hindi", "Marathi", "Tamil"].map(lang => <button key={lang} onClick={() => translatePlan(lang)} className="rounded-md border border-white/15 px-3 py-2 text-sm"><Languages className="mr-2 inline" size={14} />{lang}</button>)}</div>{translated && <p className="mt-4 rounded-md bg-sky-300/10 p-3 text-sm text-sky-100">{translated}</p>}</div></div>}</div><div className="panel rounded-lg p-4 sm:p-5"><div className="h-[360px] overflow-auto rounded-lg bg-slate-950/60 p-4">{messages.map((m, i) => <div key={i} className={`mb-3 max-w-[85%] rounded-lg p-3 ${m.role === "user" ? "ml-auto bg-teal-300 text-slate-950" : "bg-white/8 text-slate-100"}`}>{m.text}</div>)}</div><form onSubmit={chat} className="mt-3 grid grid-cols-[auto_1fr_auto] gap-2"><button type="button" aria-label="Voice input" onClick={voice} className="rounded-md border border-white/15 px-3"><Mic /></button><input value={chatText} onChange={e => setChatText(e.target.value)} placeholder="Ask about eligibility, documents, delays..." className="flex-1 rounded-md bg-slate-950/70 px-4 py-3" /><button aria-label="Send message" className="rounded-md bg-teal-300 px-4 font-black text-slate-950"><Send /></button></form></div></div><div className="grid gap-4"><div className="glass rounded-lg p-4 sm:p-5"><h3 className="font-bold"><ScanLine className="mr-2 inline text-teal-300" />OCR document verification</h3><form onSubmit={verify} className="mt-3 grid gap-3"><select name="documentType" className="rounded-md bg-slate-950/70 px-4 py-3"><option>Aadhaar card</option><option>Income proof</option><option>Address proof</option><option>Bank passbook</option></select><input name="document" type="file" className="w-full rounded-md bg-slate-950/70 p-3" /><button className="rounded-md bg-amber-300 px-4 py-2 font-bold text-slate-950">Run verification</button></form>{ocr && <div className="mt-4"><p className="text-sm text-slate-300">Confidence {ocr.confidence}%. {ocr.verified ? "Ready for submission." : ocr.issues[0]}</p><div className="mt-3 grid gap-2">{ocr.checks.map(check => <span key={check.label} className={`rounded-md px-3 py-2 text-sm ${check.ok ? "bg-emerald-300/15 text-emerald-100" : "bg-rose-300/15 text-rose-100"}`}>{check.ok ? "Pass" : "Fix"}: {check.label}</span>)}</div></div>}</div><div className="glass rounded-lg p-4 sm:p-5"><h3 className="font-bold"><Gauge className="mr-2 inline text-rose-300" />Delay prediction</h3><button onClick={predict} className="mt-3 rounded-md bg-rose-300 px-4 py-2 font-bold text-slate-950">Run risk model</button>{delay && <div className="mt-3 text-sm text-slate-300"><b>{delay.label}: {delay.risk}%</b><ul className="mt-2 space-y-1">{delay.drivers.map(d => <li key={d}><Clock3 className="mr-2 inline" size={14} />{d}</li>)}</ul></div>}</div><form onSubmit={draftComplaint} className="glass rounded-lg p-4 sm:p-5"><h3 className="font-bold"><FileSearch className="mr-2 inline text-sky-300" />Complaint draft</h3><input name="subject" placeholder="Issue subject" className="mt-3 w-full rounded-md bg-slate-950/70 px-4 py-3" /><input name="department" placeholder="Department" className="mt-3 w-full rounded-md bg-slate-950/70 px-4 py-3" /><button className="mt-3 rounded-md bg-sky-300 px-4 py-2 font-bold text-slate-950">Draft complaint</button>{complaintDraft && <p className="mt-3 whitespace-pre-wrap rounded-md bg-white/5 p-3 text-sm text-slate-200">{complaintDraft}</p>}</form><div className="glass rounded-lg p-4 sm:p-5"><Globe2 className="mr-2 inline text-sky-300" />Multilingual and voice input are wired into the assistant workspace.</div></div></div></AppFrame>;
 }
 
 function TrackingPage() {
   const [apps, setApps] = useState<AppRecord[]>([]);
   const [complaint, setComplaint] = useState<ComplaintResult | null>(null);
+  const [applicationId, setApplicationId] = useState("");
+  const [subject, setSubject] = useState("");
+  const [department, setDepartment] = useState("");
+  const [priority, setPriority] = useState("Medium");
   const [draft, setDraft] = useState("");
-  function loadApps() { api.get("/applications").then(r => setApps(r.data)); }
+  function loadApps() {
+    api.get("/applications").then(r => {
+      setApps(r.data);
+      if (r.data[0]?.id) setApplicationId((prev) => prev || r.data[0].id);
+    });
+  }
   useEffect(loadApps, []);
   async function verifyDoc(appId: string, documentId: string) { const { data } = await api.patch(`/applications/${appId}/documents/${documentId}`, { status: "verified" }); setApps(items => items.map(item => item.id === appId ? data : item)); }
-  async function draftComplaint(e: FormEvent<HTMLFormElement>) { e.preventDefault(); setDraft((await api.post("/complaints/draft", Object.fromEntries(new FormData(e.currentTarget).entries()))).data.draft); }
-  async function complain(e: FormEvent<HTMLFormElement>) { e.preventDefault(); const payload = Object.fromEntries(new FormData(e.currentTarget).entries()); setComplaint((await api.post("/complaints", { ...payload, draft })).data); }
-  return <AppFrame title="Application Tracking" kicker="Track applications and raise complaints"><div className="grid gap-4 xl:grid-cols-[1.2fr_0.8fr]"><div className="panel rounded-lg p-4 sm:p-5"><h3 className="mb-4 text-xl font-bold">Your applications</h3>{apps.length === 0 && <p className="text-slate-400">No applications yet. Apply from Service Directory.</p>}{apps.map(app => <div className="mb-5 rounded-lg border border-white/10 bg-white/5 p-3 sm:p-4" key={app.id}><div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:justify-between"><div className="min-w-0"><b className="mobile-safe-text block">{app.serviceTitle}</b><p className="mobile-safe-text text-sm text-slate-400">{app.department} | {app.id}</p></div><span className="w-fit rounded-md bg-amber-300 px-3 py-1 text-sm font-black text-slate-950">{app.risk}% delay risk</span></div><div className="mt-3 h-2 rounded-full bg-slate-800"><div className="h-2 rounded-full bg-teal-300" style={{ width: `${app.progress}%` }} /></div><p className="mt-2 text-sm text-slate-400">{app.status} | ETA {app.eta}</p><div className="mt-4 grid gap-2 md:grid-cols-2">{app.documents.map(doc => <button key={doc.id} onClick={() => verifyDoc(app.id, doc.id)} disabled={doc.status === "verified"} className={`mobile-safe-text rounded-md px-3 py-3 text-left text-sm ${doc.status === "verified" ? "bg-emerald-300/15 text-emerald-100" : "bg-slate-950/70 text-slate-200"}`}><CheckCircle2 className="mr-2 inline" size={15} />{doc.name}<span className="ml-2 text-xs opacity-70">{doc.status}</span></button>)}</div><div className="mt-4 rounded-md bg-slate-950/70 p-3"><b className="text-sm text-teal-200">AI application draft</b><p className="mobile-safe-text mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-300">{app.draft}</p></div></div>)}</div><div className="grid gap-4"><form onSubmit={draftComplaint} className="glass rounded-lg p-4 sm:p-5"><h3 className="text-xl font-bold">Complaint assistant</h3><select name="applicationId" className="mt-4 w-full rounded-md bg-slate-950/70 px-3 py-3 sm:px-4">{apps.map(app => <option value={app.id} key={app.id}>{app.id} - {app.serviceTitle}</option>)}</select><input name="subject" placeholder="Issue subject" className="mt-3 w-full rounded-md bg-slate-950/70 px-3 py-3 sm:px-4" /><input name="department" placeholder="Department" className="mt-3 w-full rounded-md bg-slate-950/70 px-3 py-3 sm:px-4" /><select name="priority" className="mt-3 w-full rounded-md bg-slate-950/70 px-3 py-3 sm:px-4"><option>Medium</option><option>High</option><option>Urgent</option></select><button className="neon-button mt-3 w-full rounded-md px-4 py-3 font-bold">Generate draft</button>{draft && <p className="mobile-safe-text mt-3 whitespace-pre-wrap rounded-md bg-white/5 p-3 text-sm text-slate-200">{draft}</p>}</form><form onSubmit={complain} className="glass rounded-lg p-4 sm:p-5"><h3 className="font-bold">Submit complaint</h3><input name="subject" placeholder="Final subject" className="mt-3 w-full rounded-md bg-slate-950/70 px-3 py-3 sm:px-4" /><input name="department" placeholder="Department" className="mt-3 w-full rounded-md bg-slate-950/70 px-3 py-3 sm:px-4" /><button className="mt-3 w-full rounded-md bg-rose-300 px-4 py-3 font-bold text-slate-950">Submit complaint</button>{complaint && <p className="mt-3 text-sm text-slate-300">Complaint {complaint.id} acknowledged and attached to your record.</p>}</form></div></div></AppFrame>;
+  async function generateDraft() {
+    const res = await api.post("/complaints/draft", { applicationId, subject, department, priority });
+    setDraft(res.data.draft);
+  }
+  async function complain(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const res = await api.post("/complaints", { applicationId, subject, department, priority, draft });
+    setComplaint(res.data);
+  }
+  return <AppFrame title="Application Tracking" kicker="Track applications and raise complaints"><div className="grid gap-4 xl:grid-cols-[1.2fr_0.8fr]"><div className="panel rounded-lg p-4 sm:p-5"><h3 className="mb-4 text-xl font-bold">Your applications</h3>{apps.length === 0 && <p className="text-slate-400">No applications yet. Apply from Service Directory.</p>}{apps.map(app => <div className="mb-5 rounded-lg border border-white/10 bg-white/5 p-3 sm:p-4" key={app.id}><div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:justify-between"><div className="min-w-0"><b className="mobile-safe-text block">{app.serviceTitle}</b><p className="mobile-safe-text text-sm text-slate-400">{app.department} | {app.id}</p></div><span className="w-fit rounded-md bg-amber-300 px-3 py-1 text-sm font-black text-slate-950">{app.risk}% delay risk</span></div><div className="mt-3 h-2 rounded-full bg-slate-800"><div className="h-2 rounded-full bg-teal-300" style={{ width: `${app.progress}%` }} /></div><p className="mt-2 text-sm text-slate-400">{app.status} | ETA {app.eta}</p><div className="mt-4 grid gap-2 md:grid-cols-2">{app.documents.map(doc => <button key={doc.id} onClick={() => verifyDoc(app.id, doc.id)} disabled={doc.status === "verified"} className={`mobile-safe-text rounded-md px-3 py-3 text-left text-sm ${doc.status === "verified" ? "bg-emerald-300/15 text-emerald-100" : "bg-slate-950/70 text-slate-200"}`}><CheckCircle2 className="mr-2 inline" size={15} />{doc.name}<span className="ml-2 text-xs opacity-70">{doc.status}</span></button>)}</div><div className="mt-4 rounded-md bg-slate-950/70 p-3"><b className="text-sm text-teal-200">AI application draft</b><p className="mobile-safe-text mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-300">{app.draft}</p></div></div>)}</div><div className="grid gap-4"><form onSubmit={complain} className="glass rounded-lg p-4 sm:p-5"><h3 className="text-xl font-bold">Complaint assistant</h3><select name="applicationId" value={applicationId} onChange={(e) => setApplicationId(e.target.value)} className="mt-4 w-full rounded-md bg-slate-950/70 px-3 py-3 sm:px-4">{apps.map(app => <option value={app.id} key={app.id}>{app.id} - {app.serviceTitle}</option>)}</select><input name="subject" value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Issue subject" className="mt-3 w-full rounded-md bg-slate-950/70 px-3 py-3 sm:px-4" /><input name="department" value={department} onChange={(e) => setDepartment(e.target.value)} placeholder="Department" className="mt-3 w-full rounded-md bg-slate-950/70 px-3 py-3 sm:px-4" /><select name="priority" value={priority} onChange={(e) => setPriority(e.target.value)} className="mt-3 w-full rounded-md bg-slate-950/70 px-3 py-3 sm:px-4"><option>Medium</option><option>High</option><option>Urgent</option></select><div className="mt-3 grid gap-2 sm:grid-cols-2"><button type="button" onClick={generateDraft} className="neon-button rounded-md px-4 py-3 font-bold">Generate draft</button><button type="submit" className="rounded-md bg-rose-300 px-4 py-3 font-bold text-slate-950">Submit complaint</button></div>{draft && <p className="mobile-safe-text mt-3 whitespace-pre-wrap rounded-md bg-white/5 p-3 text-sm text-slate-200">{draft}</p>}{complaint && <p className="mt-3 text-sm text-emerald-200">Complaint {complaint.id} acknowledged and attached to your record.</p>}</form></div></div></AppFrame>;
+}
+
+function AdminPage({ auth }: { auth: ReturnType<typeof useAuth> }) {
+  const [overview, setOverview] = useState<AdminOverview | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (auth.user?.role !== "admin") return;
+    api.get("/admin/overview").then(r => setOverview(r.data)).catch(() => setError("Unable to load admin overview."));
+  }, [auth.user?.role]);
+  if (auth.user?.role !== "admin") {
+    return <AppFrame title="Admin Panel" kicker="Restricted area"><div className="glass rounded-lg p-6"><p className="text-slate-300">Admin access is required to view department queues.</p><Link to="/dashboard" className="neon-button mt-4 inline-flex rounded-md px-4 py-2 font-bold">Back to dashboard</Link></div></AppFrame>;
+  }
+  return <AppFrame title="Admin Operations" kicker="Role-based admin panel">{error && <p className="mb-4 rounded-md bg-rose-500/15 p-3 text-sm text-rose-200">{error}</p>}<div className="grid grid-cols-2 gap-3 lg:grid-cols-4">{[["Total applications", overview?.metrics.applications ?? 0], ["Complaints", overview?.metrics.complaints ?? 0], ["Avg resolution (days)", overview?.metrics.avgResolutionDays ?? 0], ["Automation rate", `${overview?.metrics.automationRate ?? 0}%`]].map(([label, val]) => <div className="metric-card rounded-lg p-4 sm:p-5" key={label}><span className="text-xs text-slate-300 sm:text-sm">{label}</span><strong className="mt-2 block text-2xl sm:text-3xl">{val}</strong></div>)}</div><div className="mt-6 panel rounded-lg p-4 sm:p-5"><h3 className="mb-4 text-xl font-bold">Department SLA queues</h3><div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">{overview?.queues.map((q) => <div key={q.department} className="rounded-md bg-white/5 p-4"><b className="block">{q.department}</b><p className="mt-1 text-sm text-slate-400">Pending: {q.pending} | SLA risk: {q.slaRisk}%</p></div>)}</div></div></AppFrame>;
+}
+
+function NotFoundPage() {
+  return <AppFrame title="404 — Page not found" kicker="Unknown route"><div className="glass rounded-lg p-6"><p className="text-slate-300">The page you requested does not exist in CivicFlow AI.</p><div className="mt-4 flex flex-wrap gap-3"><Link to="/" className="neon-button rounded-md px-4 py-2 font-bold">Go home</Link><Link to="/services" className="ghost-button rounded-md px-4 py-2 font-bold">Browse services</Link></div></div></AppFrame>;
 }
 
 function AppFrame({ title, kicker, children }: { title: string; kicker: string; children: ReactNode }) {
@@ -642,6 +705,8 @@ function App() {
           <Route path="/documents" element={<Protected auth={auth}><DocumentsPage /></Protected>} />
           <Route path="/assistant" element={<Protected auth={auth}><AssistantPage /></Protected>} />
           <Route path="/tracking" element={<Protected auth={auth}><TrackingPage /></Protected>} />
+          <Route path="/admin" element={<Protected auth={auth}><AdminPage auth={auth} /></Protected>} />
+          <Route path="*" element={<NotFoundPage />} />
         </Routes>
       </Shell>
     </BrowserRouter>

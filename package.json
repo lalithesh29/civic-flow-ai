@@ -1,19 +1,11 @@
 {
-  "name": "civicflow-appium-mobile-e2e",
-  "version": "1.0.0",
+  "name": "civicflow-ai",
   "private": true,
-  "type": "module",
-  "description": "Standalone Appium + WebdriverIO end-to-end mobile test suite with Excel reporting for CivicFlow AI Android app (com.civicflow.ai)",
+  "version": "1.0.0",
   "scripts": {
-    "appium:start": "npx appium --allow-insecure chromedriver_autodownload",
-    "test:mobile": "node src/run-appium-e2e.mjs"
-  },
-  "dependencies": {
-    "exceljs": "^4.4.0",
-    "webdriverio": "^9.12.0"
-  },
-  "devDependencies": {
-    "appium": "^2.17.1",
-    "appium-uiautomator2-driver": "^4.1.4"
+    "dev:backend": "npm --prefix backend run dev",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "build": "npm --prefix backend run build && npm --prefix frontend run build",
+    "lint": "npm --prefix frontend run lint && npm --prefix backend run typecheck"
   }
 }

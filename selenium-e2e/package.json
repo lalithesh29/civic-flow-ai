@@ -1,0 +1,15 @@
+{
+  "name": "civicflow-selenium-e2e",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "End-to-end Selenium WebDriver test suite with Excel analysis reporting for CivicFlow AI Web App",
+  "scripts": {
+    "test:e2e": "node src/run-selenium-e2e.mjs",
+    "test:e2e:edge": "node src/run-selenium-e2e.mjs --browser=edge"
+  },
+  "dependencies": {
+    "exceljs": "^4.4.0",
+    "selenium-webdriver": "^4.30.0"
+  }
+}

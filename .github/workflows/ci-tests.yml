@@ -1,0 +1,128 @@
+name: CivicFlow AI — Full QA, E2E & Load Test Suite
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  unit-validation-functional-ui-deploy:
+    name: Node Automated Suites (130 Test Cases)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install backend and frontend dependencies
+        run: |
+          npm --prefix backend ci
+          npm --prefix frontend ci
+
+      - name: Prepare backend env and uploads directory
+        run: |
+          cp backend/.env.example backend/.env
+          mkdir -p backend/uploads
+
+      - name: Lint and typecheck
+        run: npm run lint
+
+      - name: Build backend and frontend
+        run: npm run build
+
+      - name: Run all 130 Node test cases (Unit, Validation, Functional, UI/UX, Deploy)
+        run: node --test tests/unit.test.mjs tests/validation.test.mjs tests/functional.test.mjs tests/ui-ux.test.mjs tests/deploy.test.mjs
+
+  selenium-web-e2e:
+    name: Selenium WebDriver Chrome E2E (21 Test Cases)
+    runs-on: ubuntu-latest
+    needs: unit-validation-functional-ui-deploy
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Google Chrome
+        uses: browser-actions/setup-chrome@v1
+
+      - name: Install dependencies
+        run: |
+          npm --prefix backend ci
+          npm --prefix frontend ci
+          npm --prefix selenium-e2e ci
+
+      - name: Build backend and frontend
+        run: npm run build
+
+      - name: Run 21 Selenium E2E test cases
+        run: npm --prefix selenium-e2e run test:e2e
+
+      - name: Upload Selenium E2E Excel report and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selenium-e2e-report
+          path: |
+            selenium-e2e/reports/
+            selenium-e2e/screenshots/
+
+  baseline-load-test:
+    name: Baseline Load Test (100 VUs x 60s)
+    runs-on: ubuntu-latest
+    needs: unit-validation-functional-ui-deploy
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install backend and load-testing dependencies
+        run: |
+          npm --prefix backend ci
+          npm --prefix load-testing ci
+
+      - name: Build backend
+        run: npm --prefix backend run build
+
+      - name: Run 100-VU x 60s Baseline Load Test
+        run: npm --prefix load-testing run test:load
+
+      - name: Upload Baseline Load Test Excel report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: baseline-load-test-report
+          path: load-testing/reports/
+
+  appium-mobile-e2e-verify:
+    name: Appium Android E2E Syntax & Caps Check (12 Test Cases)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Appium E2E dependencies
+        run: npm --prefix appium-mobile-e2e ci
+
+      - name: Verify Appium E2E test script and Android capabilities syntax
+        run: |
+          node --check appium-mobile-e2e/src/run-appium-e2e.mjs
+          node --check appium-mobile-e2e/config/caps.android.mjs

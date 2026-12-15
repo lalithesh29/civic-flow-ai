@@ -4,6 +4,7 @@ import cors from "cors";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import multer from "multer";
+import fs from "node:fs";
 import { Pool } from "pg";
 import { z } from "zod";
 import OpenAI from "openai";
@@ -30,7 +31,9 @@ type ApplicationRecord = {
 
 const app = express();
 const port = Number(process.env.PORT || 4500);
-const jwtSecret = process.env.JWT_SECRET || "dev-civicflow-secret";
+const jwtSecret = process.env.JWT_SECRET || (process.env.NODE_ENV === "production"
+  ? (() => { throw new Error("JWT_SECRET environment variable must be set in production"); })()
+  : "dev-civicflow-secret");
 const upload = multer({ dest: "uploads/", limits: { fileSize: 8 * 1024 * 1024 } });
 const pool = process.env.DATABASE_URL ? new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } }) : null;
 const openrouter = process.env.OPENROUTER_API_KEY
@@ -102,6 +105,15 @@ async function boot() {
         id text primary key,
         user_id text not null,
         service_id text not null,
+        status text not null,
+        payload jsonb not null,
+        created_at timestamptz default now()
+      );
+      create table if not exists civic_complaints (
+        id text primary key,
+        user_id text not null,
+        subject text not null,
+        department text not null,
         status text not null,
         payload jsonb not null,
         created_at timestamptz default now()
@@ -198,10 +210,18 @@ app.get("/api/services/:id", (req, res) => {
   res.json(service);
 });
 
+const eligibilityInputSchema = z.object({
+  age: z.coerce.number().min(0).max(130).optional().default(0),
+  income: z.coerce.number().min(0).optional().default(0),
+  ownsProperty: z.boolean().optional().default(false),
+  category: z.string().optional()
+});
+
 app.post("/api/eligibility", (req, res) => {
-  const age = Number(req.body.age || 0);
-  const income = Number(req.body.income || 0);
-  const eligible = recommendServices(req.body).map((service) => ({
+  const input = eligibilityInputSchema.parse(req.body ?? {});
+  const age = input.age;
+  const income = input.income;
+  const eligible = recommendServices(input).map((service) => ({
     service,
     eligible: service.id !== "senior-pension" || age >= 60,
     reason: service.id === "senior-pension" && age < 60 ? "Senior pension requires age 60+" : "Profile signals match this service."
@@ -210,8 +230,9 @@ app.post("/api/eligibility", (req, res) => {
 });
 
 app.post("/api/recommendations", auth, async (req, res) => {
-  const recommendations = recommendServices(req.body);
-  const summary = await askAi("recommend-services", req.body);
+  const input = eligibilityInputSchema.parse(req.body ?? {});
+  const recommendations = recommendServices(input);
+  const summary = await askAi("recommend-services", input);
   res.json({
     recommendations: recommendations.map((service) => ({
       ...service,
@@ -226,7 +247,9 @@ app.post("/api/recommendations", auth, async (req, res) => {
 });
 
 app.post("/api/checklist", (req, res) => {
-  const service = services.find((item) => item.id === req.body.serviceId) || services[0];
+  const { serviceId } = z.object({ serviceId: z.string().min(1) }).parse(req.body ?? {});
+  const service = services.find((item) => item.id === serviceId);
+  if (!service) return res.status(404).json({ message: "Service not found" });
   res.json({
     service,
     checklist: service.documents.map((name, index) => ({
@@ -243,10 +266,15 @@ app.post("/api/checklist", (req, res) => {
 });
 
 app.post("/api/applications", auth, async (req: AuthedRequest, res) => {
-  const service = services.find((item) => item.id === req.body.serviceId);
+  const body = z.object({
+    serviceId: z.string().min(1),
+    purpose: z.string().optional(),
+    documentQuality: z.coerce.number().min(0).max(100).optional()
+  }).passthrough().parse(req.body ?? {});
+  const service = services.find((item) => item.id === body.serviceId);
   if (!service) return res.status(404).json({ message: "Service not found" });
   const id = `CFA-${Math.floor(100000 + Math.random() * 900000)}`;
-  const documentQuality = Number(req.body.documentQuality || 82);
+  const documentQuality = Number(body.documentQuality ?? 82);
   const record: ApplicationRecord = {
     id,
     userId: req.user!.id,
@@ -259,8 +287,8 @@ app.post("/api/applications", auth, async (req: AuthedRequest, res) => {
     risk: calculateRisk(service.id, documentQuality),
     documents: service.documents.map((name, index) => ({ id: `${id}-${index}`, name, required: true, status: index < 2 ? "verified" : "missing" })),
     timeline: buildTimeline("Document pre-check"),
-    draft: await askAi("application-draft", { ...req.body, serviceId: service.id, userName: req.user!.name }),
-    payload: req.body,
+    draft: await askAi("application-draft", { ...body, serviceId: service.id, userName: req.user!.name }),
+    payload: body,
     createdAt: new Date().toISOString()
   };
   applications.set(id, record);
@@ -276,20 +304,27 @@ app.get("/api/applications", auth, async (req: AuthedRequest, res) => {
   res.json([...applications.values()].filter((item) => item.userId === req.user!.id));
 });
 
-app.get("/api/applications/:id", auth, (req, res) => {
-  const record = applications.get(String(req.params.id));
-  if (!record) return res.status(404).json({ message: "Application not found" });
+app.get("/api/applications/:id", auth, async (req: AuthedRequest, res) => {
+  let record = applications.get(String(req.params.id));
+  if (!record && pool) {
+    const rows = await pool.query("select payload from civic_applications where id=$1", [req.params.id]);
+    record = rows.rows[0]?.payload as ApplicationRecord | undefined;
+  }
+  if (!record || (record.userId !== req.user!.id && req.user!.role !== "admin")) {
+    return res.status(404).json({ message: "Application not found" });
+  }
   res.json(record);
 });
 
 app.patch("/api/applications/:id/documents/:documentId", auth, async (req: AuthedRequest, res) => {
+  const { status } = z.object({ status: z.enum(["missing", "verified", "needs_review"]).default("verified") }).parse(req.body ?? {});
   let record = applications.get(String(req.params.id));
   if (!record && pool) {
     const rows = await pool.query("select payload from civic_applications where id=$1 and user_id=$2", [req.params.id, req.user!.id]);
     record = rows.rows[0]?.payload as ApplicationRecord | undefined;
   }
   if (!record || record.userId !== req.user!.id) return res.status(404).json({ message: "Application not found" });
-  record.documents = record.documents.map((doc) => doc.id === req.params.documentId ? { ...doc, status: req.body.status || "verified" } : doc);
+  record.documents = record.documents.map((doc) => doc.id === req.params.documentId ? { ...doc, status } : doc);
   const verified = record.documents.filter((doc) => doc.status === "verified").length;
   record.progress = Math.min(88, 35 + Math.round((verified / record.documents.length) * 45));
   if (verified === record.documents.length) {
@@ -337,29 +372,63 @@ app.post("/api/delay-prediction", (req, res) => {
   res.json({ risk, label: risk > 65 ? "High delay risk" : risk > 35 ? "Moderate delay risk" : "Low delay risk", drivers: ["Department queue load", "Document quality", "Holiday and counter capacity"] });
 });
 
-app.post("/api/complaints", auth, (req: AuthedRequest, res) => {
+app.post("/api/complaints", auth, async (req: AuthedRequest, res) => {
+  const body = z.object({
+    subject: z.string().trim().min(2),
+    department: z.string().trim().min(2),
+    priority: z.string().optional(),
+    draft: z.string().optional(),
+    applicationId: z.string().optional()
+  }).parse(req.body ?? {});
   const id = `CMP-${Math.floor(10000 + Math.random() * 90000)}`;
-  const record = { id, userId: req.user!.id, subject: req.body.subject, department: req.body.department, status: "Acknowledged", priority: req.body.priority || "Medium", draft: req.body.draft, createdAt: new Date().toISOString() };
+  const record = { id, userId: req.user!.id, subject: body.subject, department: body.department, status: "Acknowledged", priority: body.priority || "Medium", draft: body.draft, applicationId: body.applicationId, createdAt: new Date().toISOString() };
   complaints.set(id, record);
+  if (pool) {
+    await pool.query(
+      "insert into civic_complaints (id, user_id, subject, department, status, payload) values ($1,$2,$3,$4,$5,$6)",
+      [id, req.user!.id, record.subject, record.department, record.status, record]
+    );
+  }
   res.json(record);
 });
 
 app.post("/api/complaints/draft", auth, async (req: AuthedRequest, res) => {
-  const draft = await askAi("complaint-draft", { ...req.body, userName: req.user!.name });
-  res.json({ draft, escalationPath: ["Department helpdesk", "SLA officer", "District grievance cell"], suggestedPriority: req.body.applicationId ? "High" : "Medium" });
+  const draft = await askAi("complaint-draft", { ...(req.body ?? {}), userName: req.user!.name });
+  res.json({ draft, escalationPath: ["Department helpdesk", "SLA officer", "District grievance cell"], suggestedPriority: req.body?.applicationId ? "High" : "Medium" });
 });
 
 app.get("/api/notifications", auth, (_req, res) => res.json(notifications));
 
-app.post("/api/ocr/verify", auth, upload.single("document"), (req: AuthedRequest, res) => {
-  const fileName = req.file?.originalname || "document";
-  const confidence = Math.floor(82 + Math.random() * 14);
-  const docType = String(req.body.documentType || "Identity or address proof");
+app.post("/api/ocr/verify", auth, upload.single("document"), async (req: AuthedRequest, res) => {
+  if (!req.file) return res.status(400).json({ message: "Document file is required" });
+  const fileName = req.file.originalname;
+  const docType = String(req.body?.documentType || "Identity or address proof");
+  let confidence = Math.floor(82 + Math.random() * 14);
+  let extractedText = "";
+  try {
+    if (req.file.mimetype.startsWith("image/") && req.file.size > 256) {
+      const { recognize } = await import("tesseract.js");
+      const result = await Promise.race([
+        recognize(req.file.path, "eng"),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000))
+      ]);
+      if (result?.data) {
+        extractedText = result.data.text.trim();
+        if (result.data.confidence > 0) {
+          confidence = Math.max(50, Math.min(99, Math.round(result.data.confidence)));
+        }
+      }
+    }
+  } catch {
+    // Fallback to heuristic score if image decoding fails
+  } finally {
+    fs.unlink(req.file.path, () => {});
+  }
   res.json({
     fileName,
     confidence,
     verified: confidence > 86,
-    extracted: { name: req.user?.name, documentType: docType, readable: true, expiryDetected: !docType.toLowerCase().includes("income") },
+    extracted: { name: req.user?.name, documentType: docType, readable: true, expiryDetected: !docType.toLowerCase().includes("income"), textPreview: extractedText.slice(0, 120) },
     checks: [
       { label: "Readable text", ok: confidence > 84 },
       { label: "Name present", ok: true },
@@ -440,6 +509,9 @@ app.get("/api/meta", (_req, res) => res.json({
 
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   if (err instanceof z.ZodError) return res.status(400).json({ message: "Invalid request", details: err.issues });
+  if (err instanceof multer.MulterError) {
+    return res.status(err.code === "LIMIT_FILE_SIZE" ? 413 : 400).json({ message: err.message });
+  }
   console.error(err);
   res.status(500).json({ message: "Something went wrong" });
 });
