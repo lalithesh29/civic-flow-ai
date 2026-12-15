@@ -59,6 +59,7 @@ async function runAllNodeSuites() {
     });
     stream.on("end", resolve);
     stream.on("error", reject);
+    stream.resume();
   });
 
   cases.sort((a, b) => a.id.localeCompare(b.id));
@@ -302,6 +303,9 @@ async function main() {
 
   console.log(`\nMaster Excel saved: ${outPath}`);
   console.log(`Executed Test Cases: ${allExecuted.length} (${passedCount} PASS, ${failedCount} FAIL)`);
+  if (failedCount > 0) {
+    process.exitCode = 1;
+  }
 }
 
 main().catch((err) => {
